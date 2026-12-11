@@ -1,0 +1,167 @@
+-- Farm Management System: starter schema (PostgreSQL)
+-- For MySQL: replace SERIAL with INT AUTO_INCREMENT and TIMESTAMPTZ with TIMESTAMP.
+
+-- ========== USERS & ROLES ==========
+CREATE TABLE users (
+    user_id       SERIAL PRIMARY KEY,
+    full_name     VARCHAR(100) NOT NULL,
+    email         VARCHAR(150) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    role          VARCHAR(20) NOT NULL CHECK (role IN ('owner','manager','worker')),
+    phone         VARCHAR(20),
+    is_active     BOOLEAN DEFAULT TRUE,
+    created_at    TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ========== FIELDS & CROPS ==========
+CREATE TABLE fields (
+    field_id   SERIAL PRIMARY KEY,
+    name       VARCHAR(100) NOT NULL,
+    area_acres NUMERIC(10,2) NOT NULL,
+    soil_type  VARCHAR(50),
+    location   VARCHAR(255),
+    notes      TEXT
+);
+
+CREATE TABLE crops (
+    crop_id        SERIAL PRIMARY KEY,
+    name           VARCHAR(100) NOT NULL,
+    variety        VARCHAR(100),
+    season         VARCHAR(30),
+    duration_days  INT
+);
+
+CREATE TABLE crop_cycles (
+    cycle_id           SERIAL PRIMARY KEY,
+    field_id           INT NOT NULL REFERENCES fields(field_id),
+    crop_id            INT NOT NULL REFERENCES crops(crop_id),
+    sowing_date        DATE NOT NULL,
+    expected_harvest   DATE,
+    actual_harvest     DATE,
+    yield_quantity     NUMERIC(12,2),
+    yield_unit         VARCHAR(20) DEFAULT 'kg',
+    status             VARCHAR(20) DEFAULT 'planned'
+        CHECK (status IN ('planned','growing','harvested','failed'))
+);
+
+CREATE TABLE irrigation_logs (
+    log_id        SERIAL PRIMARY KEY,
+    field_id      INT NOT NULL REFERENCES fields(field_id),
+    irrigated_on  TIMESTAMPTZ NOT NULL,
+    water_liters  NUMERIC(12,2),
+    method        VARCHAR(50)
+);
+
+-- ========== LIVESTOCK ==========
+CREATE TABLE animals (
+    animal_id     SERIAL PRIMARY KEY,
+    tag_number    VARCHAR(50) UNIQUE NOT NULL,
+    species       VARCHAR(50) NOT NULL,
+    breed         VARCHAR(50),
+    gender        VARCHAR(10),
+    date_of_birth DATE,
+    purchase_date DATE,
+    status        VARCHAR(20) DEFAULT 'active'
+        CHECK (status IN ('active','sold','deceased'))
+);
+
+CREATE TABLE animal_health_records (
+    record_id    SERIAL PRIMARY KEY,
+    animal_id    INT NOT NULL REFERENCES animals(animal_id),
+    record_date  DATE NOT NULL,
+    type         VARCHAR(30) CHECK (type IN ('vaccination','treatment','checkup')),
+    description  TEXT,
+    vet_name     VARCHAR(100),
+    next_due     DATE,
+    cost         NUMERIC(10,2) DEFAULT 0
+);
+
+-- ========== INVENTORY ==========
+CREATE TABLE inventory_items (
+    item_id        SERIAL PRIMARY KEY,
+    name           VARCHAR(100) NOT NULL,
+    category       VARCHAR(30) NOT NULL
+        CHECK (category IN ('seed','fertilizer','pesticide','feed','equipment','other')),
+    quantity       NUMERIC(12,2) NOT NULL DEFAULT 0,
+    unit           VARCHAR(20) NOT NULL,
+    reorder_level  NUMERIC(12,2) DEFAULT 0
+);
+
+CREATE TABLE inventory_transactions (
+    txn_id      SERIAL PRIMARY KEY,
+    item_id     INT NOT NULL REFERENCES inventory_items(item_id),
+    txn_type    VARCHAR(10) NOT NULL CHECK (txn_type IN ('in','out')),
+    quantity    NUMERIC(12,2) NOT NULL,
+    txn_date    DATE NOT NULL DEFAULT CURRENT_DATE,
+    cycle_id    INT REFERENCES crop_cycles(cycle_id),
+    notes       TEXT
+);
+
+-- ========== LABOR & TASKS ==========
+CREATE TABLE tasks (
+    task_id      SERIAL PRIMARY KEY,
+    title        VARCHAR(150) NOT NULL,
+    description  TEXT,
+    assigned_to  INT REFERENCES users(user_id),
+    field_id     INT REFERENCES fields(field_id),
+    due_date     DATE,
+    status       VARCHAR(20) DEFAULT 'pending'
+        CHECK (status IN ('pending','in_progress','done'))
+);
+
+CREATE TABLE attendance (
+    attendance_id SERIAL PRIMARY KEY,
+    user_id       INT NOT NULL REFERENCES users(user_id),
+    work_date     DATE NOT NULL,
+    hours_worked  NUMERIC(4,2),
+    daily_wage    NUMERIC(10,2),
+    UNIQUE (user_id, work_date)
+);
+
+-- ========== FINANCE ==========
+CREATE TABLE expenses (
+    expense_id   SERIAL PRIMARY KEY,
+    category     VARCHAR(50) NOT NULL,
+    amount       NUMERIC(12,2) NOT NULL,
+    expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    cycle_id     INT REFERENCES crop_cycles(cycle_id),
+    animal_id    INT REFERENCES animals(animal_id),
+    notes        TEXT
+);
+
+CREATE TABLE sales (
+    sale_id      SERIAL PRIMARY KEY,
+    product      VARCHAR(100) NOT NULL,
+    quantity     NUMERIC(12,2) NOT NULL,
+    unit         VARCHAR(20),
+    unit_price   NUMERIC(12,2) NOT NULL,
+    buyer_name   VARCHAR(100),
+    sale_date    DATE NOT NULL DEFAULT CURRENT_DATE,
+    cycle_id     INT REFERENCES crop_cycles(cycle_id),
+    animal_id    INT REFERENCES animals(animal_id)
+);
+
+-- ========== INDEXES ==========
+CREATE INDEX idx_cycles_field   ON crop_cycles(field_id);
+CREATE INDEX idx_health_animal  ON animal_health_records(animal_id);
+CREATE INDEX idx_txn_item       ON inventory_transactions(item_id);
+CREATE INDEX idx_tasks_assignee ON tasks(assigned_to);
+CREATE INDEX idx_expenses_date  ON expenses(expense_date);
+CREATE INDEX idx_sales_date     ON sales(sale_date);
+
+-- ========== USEFUL VIEWS ==========
+CREATE VIEW low_stock_items AS
+SELECT item_id, name, quantity, unit, reorder_level
+FROM inventory_items
+WHERE quantity <= reorder_level;
+
+CREATE VIEW crop_cycle_profit AS
+SELECT c.cycle_id,
+       COALESCE(s.revenue, 0)  AS revenue,
+       COALESCE(e.cost, 0)     AS cost,
+       COALESCE(s.revenue, 0) - COALESCE(e.cost, 0) AS profit
+FROM crop_cycles c
+LEFT JOIN (SELECT cycle_id, SUM(quantity * unit_price) AS revenue
+           FROM sales GROUP BY cycle_id) s ON s.cycle_id = c.cycle_id
+LEFT JOIN (SELECT cycle_id, SUM(amount) AS cost
+           FROM expenses GROUP BY cycle_id) e ON e.cycle_id = c.cycle_id;
